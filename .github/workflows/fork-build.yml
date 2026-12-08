@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create (e.g. v0.1.0-fork.1)"
+        description: "Release tag to create (e.g. v0.1.0-fork.2-dist)"
         required: true
-        default: "v0.1.0-fork.1"
+        default: "v0.1.0-fork.2-dist"
 
 permissions:
   contents: write
@@ -15,7 +15,7 @@ jobs:
   build:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -37,13 +37,23 @@ jobs:
           rustc -vV
           cargo -V
 
-      - name: Build zword and zword-mcp
+      # docs/install.md: the release workflow uses the `dist` profile
+      # (fat LTO, one codegen unit, stripped). A plain `--release` build is a
+      # different, slower artifact and is not what the benchmarks measure.
+      - name: Build zword and zword-mcp (dist profile)
         run: |
-          if cargo build --locked --release --bin zword --bin zword-mcp; then
-            echo "build ok (locked)"
+          cargo build --locked --profile dist --bin zword --bin zword-mcp
+          echo "--- built binaries:"
+          ls -l target/dist/ || true
+
+      - name: Verify the binaries run
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./target/dist/zword.exe --version
+            ./target/dist/zword-mcp.exe --version
           else
-            echo "::warning::locked build failed; retrying with --ignore-rust-version"
-            cargo build --locked --release --ignore-rust-version --bin zword --bin zword-mcp
+            ./target/dist/zword --version
+            ./target/dist/zword-mcp --version
           fi
 
       - name: Package
@@ -53,14 +63,14 @@ jobs:
           set -euo pipefail
           mkdir -p pkg
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/zword.exe target/release/zword-mcp.exe pkg/
+            cp target/dist/zword.exe target/dist/zword-mcp.exe pkg/
             out="zword-${TAG}-${{ matrix.target }}.zip"
             powershell -NoProfile -Command "Compress-Archive -Path 'pkg\*' -DestinationPath '$out' -Force"
             if command -v python >/dev/null 2>&1; then
               python -c "import zipfile,sys;print('zip entries:',zipfile.ZipFile(sys.argv[1]).namelist())" "$out"
             fi
           else
-            cp target/release/zword target/release/zword-mcp pkg/
+            cp target/dist/zword target/dist/zword-mcp pkg/
             out="zword-${TAG}-${{ matrix.target }}.tar.gz"
             tar -czf "$out" -C pkg zword zword-mcp
           fi
@@ -106,6 +116,6 @@ jobs:
             gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target main \
-              --title "zword $TAG (fork build)" \
-              --notes "Built by GitHub Actions in a fork of sai2fast/zword. Binaries are unsigned and unqualified."
+              --title "zword $TAG (fork build, dist profile)" \
+              --notes "Built by GitHub Actions in a fork of sai2fast/zword with cargo --profile dist (fat LTO, codegen-units=1, stripped). Binaries are unsigned and unqualified."
           fi
