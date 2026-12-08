@@ -24,8 +24,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-          - os: macos-14
-            target: aarch64-apple-darwin
     defaults:
       run:
         shell: bash
@@ -57,7 +55,10 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp target/release/zword.exe target/release/zword-mcp.exe pkg/
             out="zword-${TAG}-${{ matrix.target }}.zip"
-            tar -a -c -f "$out" -C pkg zword.exe zword-mcp.exe
+            powershell -NoProfile -Command "Compress-Archive -Path 'pkg\*' -DestinationPath '$out' -Force"
+            if command -v python >/dev/null 2>&1; then
+              python -c "import zipfile,sys;print('zip entries:',zipfile.ZipFile(sys.argv[1]).namelist())" "$out"
+            fi
           else
             cp target/release/zword target/release/zword-mcp pkg/
             out="zword-${TAG}-${{ matrix.target }}.tar.gz"
