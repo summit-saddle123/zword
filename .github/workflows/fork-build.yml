@@ -1,0 +1,110 @@
+name: fork-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create (e.g. v0.1.0-fork.1)"
+        required: true
+        default: "v0.1.0-fork.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: macos-14
+            target: aarch64-apple-darwin
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable --profile minimal || true
+          rustup default stable
+          rustc -vV
+          cargo -V
+
+      - name: Build zword and zword-mcp
+        run: |
+          if cargo build --locked --release --bin zword --bin zword-mcp; then
+            echo "build ok (locked)"
+          else
+            echo "::warning::locked build failed; retrying with --ignore-rust-version"
+            cargo build --locked --release --ignore-rust-version --bin zword --bin zword-mcp
+          fi
+
+      - name: Package
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/zword.exe target/release/zword-mcp.exe pkg/
+            out="zword-${TAG}-${{ matrix.target }}.zip"
+            tar -a -c -f "$out" -C pkg zword.exe zword-mcp.exe
+          else
+            cp target/release/zword target/release/zword-mcp pkg/
+            out="zword-${TAG}-${{ matrix.target }}.tar.gz"
+            tar -czf "$out" -C pkg zword zword-mcp
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$out" > "$out.sha256"
+          else
+            shasum -a 256 "$out" > "$out.sha256"
+          fi
+          ls -l "$out" "$out.sha256"
+          echo "ASSET=$out" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            zword-*.tar.gz
+            zword-*.zip
+            zword-*.sha256
+          if-no-files-found: error
+
+  release:
+    name: create release
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          ls -lh dist || true
+          n=$(ls -1 dist | wc -l)
+          echo "assets: $n"
+          [ "$n" -gt 0 ] || { echo "no artifacts downloaded"; exit 1; }
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target main \
+              --title "zword $TAG (fork build)" \
+              --notes "Built by GitHub Actions in a fork of sai2fast/zword. Binaries are unsigned and unqualified."
+          fi
